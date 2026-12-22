@@ -37,12 +37,14 @@ jobs:
       - name: Install注入工具 (insert_dylib)
         run: |
           set -euo pipefail
-          # 用现成的 insert_dylib 源码编译（macOS 自带 clang）
           git clone --depth 1 https://github.com/Tyilo/insert_dylib.git /tmp/insert_dylib
           cd /tmp/insert_dylib
           clang -O2 -o insert_dylib main.m -framework Foundation
-          cp insert_dylib /usr/local/bin/insert_dylib 2>/dev/null || sudo cp insert_dylib /usr/local/bin/
-          echo "insert_dylib: $(command -v insert_dylib)"
+          # 放到工作目录，用绝对路径调用（无需 sudo）
+          cp insert_dylib "$GITHUB_WORKSPACE/insert_dylib"
+          chmod +x "$GITHUB_WORKSPACE/insert_dylib"
+          "$GITHUB_WORKSPACE/insert_dylib" --help >/dev/null 2>&1 || true
+          echo "insert_dylib ready at $GITHUB_WORKSPACE/insert_dylib"
 
       - name: Reassemble source IPA
         run: |
@@ -58,9 +60,9 @@ jobs:
           mkdir -p "$APP/Frameworks"
           cp nbweather-tweak/build/libNBUnlock.dylib "$APP/Frameworks/libNBUnlock.dylib"
           # 注入 LC_LOAD_DYLIB 到主可执行文件
-          insert_dylib --strip-codesig --inplace \
+          "$GITHUB_WORKSPACE/insert_dylib" --strip-codesig --inplace \
             "@executable_path/Frameworks/libNBUnlock.dylib" \
-            "$APP/simple-weather" || true
+            "$APP/simple-weather"
           echo "injected. load commands:"
           otool -L "$APP/simple-weather" | grep -i NBUnlock || true
 
