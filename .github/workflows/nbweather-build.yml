@@ -1,4 +1,4 @@
-name: Build & Inject NBWeather Unlock Dylib
+name: Build NBWeather Unlock Dylib (arm64)
 
 on:
   workflow_dispatch:
@@ -6,7 +6,7 @@ on:
 jobs:
   build:
     runs-on: macos-latest
-    timeout-minutes: 40
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -14,8 +14,7 @@ jobs:
         run: |
           sw_vers
           xcodebuild -version 2>/dev/null || true
-          echo "clang: $(command -v clang)"
-          clang --version | head -2
+          xcrun --sdk iphoneos --show-sdk-path
 
       - name: Compile dylib (arm64)
         run: |
@@ -27,74 +26,16 @@ jobs:
             -fobjc-arc -framework Foundation \
             -o nbweather-tweak/build/libNBUnlock.dylib \
             nbweather-tweak/Tweak/Tweak.m
-          echo "--- dylib info ---"
           file nbweather-tweak/build/libNBUnlock.dylib
           ls -lh nbweather-tweak/build/libNBUnlock.dylib
 
       - name: Ad-hoc sign dylib
         run: codesign -f -s - nbweather-tweak/build/libNBUnlock.dylib
 
-      - name: Install注入工具 (insert_dylib)
-        run: |
-          set -euo pipefail
-          git clone --depth 1 https://github.com/Tyilo/insert_dylib.git /tmp/insert_dylib
-          cd /tmp/insert_dylib
-          clang -O2 -o insert_dylib main.m -framework Foundation
-          # 放到工作目录，用绝对路径调用（无需 sudo）
-          cp insert_dylib "$GITHUB_WORKSPACE/insert_dylib"
-          chmod +x "$GITHUB_WORKSPACE/insert_dylib"
-          "$GITHUB_WORKSPACE/insert_dylib" --help >/dev/null 2>&1 || true
-          echo "insert_dylib ready at $GITHUB_WORKSPACE/insert_dylib"
-
-      - name: Reassemble source IPA
-        run: |
-          set -euo pipefail
-          cat nbweather-tweak/input/nbweather.ipa.part* > nbweather-tweak/input/NotBoringWeather_3.54.ipa
-          ls -lh nbweather-tweak/input/NotBoringWeather_3.54.ipa
-
-      - name: Stage app bundle
-        run: |
-          set -euo pipefail
-          unzip -q nbweather-tweak/input/NotBoringWeather_3.54.ipa -d build/work
-          APP="build/work/Payload/simple-weather.app"
-          mkdir -p "$APP/Frameworks"
-          cp nbweather-tweak/build/libNBUnlock.dylib "$APP/Frameworks/libNBUnlock.dylib"
-          # 注入 LC_LOAD_DYLIB 到主可执行文件
-          "$GITHUB_WORKSPACE/insert_dylib" --strip-codesig --inplace \
-            "@executable_path/Frameworks/libNBUnlock.dylib" \
-            "$APP/simple-weather"
-          echo "injected. load commands:"
-          otool -L "$APP/simple-weather" | grep -i NBUnlock || true
-
-      - name: Re-sign app bundle
-        run: |
-          set -euo pipefail
-          APP="build/work/Payload/simple-weather.app"
-          rm -rf "$APP/_CodeSignature" 2>/dev/null || true
-          # 签 dylib 和所有 Mach-O
-          find "$APP" -type f \( -perm +111 -o -name "*.dylib" \) -print0 | while IFS= read -r -d '' f; do
-            if file "$f" 2>/dev/null | grep -q 'Mach-O'; then codesign -f -s - "$f" 2>/dev/null || true; fi
-          done
-          codesign -f -s - "$APP"
-          codesign -dv --verbose=4 "$APP" 2>&1 | head -10 || true
-
-      - name: Repack IPA
-        run: |
-          set -euo pipefail
-          mkdir -p nbweather-tweak/output
-          cd build/work
-          zip -qry ../../nbweather-tweak/output/NotBoringWeather_3.54.UNLOCKED-DYLIB.ipa Payload
-          cd ../..
-          echo "sha256=$(shasum -a 256 nbweather-tweak/output/*.ipa | awk '{print $1}')" > nbweather-tweak/output/manifest.txt
-          ls -lh nbweather-tweak/output/
-
-      - name: Upload IPA + dylib
+      - name: Upload dylib
         uses: actions/upload-artifact@v4
         with:
-          name: nbweather-unlock
-          path: |
-            nbweather-tweak/output/NotBoringWeather_3.54.UNLOCKED-DYLIB.ipa
-            nbweather-tweak/output/manifest.txt
-            nbweather-tweak/build/libNBUnlock.dylib
+          name: nbweather-unlock-dylib
+          path: nbweather-tweak/build/libNBUnlock.dylib
           retention-days: 30
           if-no-files-found: error
