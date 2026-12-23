@@ -295,6 +295,34 @@ static void NBSwizzleKeys(void) {
     NBMark(@"swizzle UD key logging");
 }
 
+
+// ---------- v9: write per-skin keys (skinAndy etc.) as JSONEncoded SkinReceipt data ----------
+static NSData *NBReceiptData(void) {
+    NSDictionary *d = @{ @"productIdentifier": @"com.andyworks.weather.super.premium",
+                         @"purchaseDate": @915345600.0 };
+    return [NSJSONSerialization dataWithJSONObject:d options:0 error:nil];
+}
+static void NBWriteSkinKeys(NSString *tag) {
+    NSArray<NSString *> *keys = @[@"skinAndy", @"skinOpal", @"skinPresstube", @"skinChroma",
+                                  @"skinMonster", @"skinKarat", @"skinCedar", @"skinBricks",
+                                  @"skinDepth", @"skinGraphite", @"skinGuava", @"skinNormal",
+                                  @"skinPersimmon", @"skinSesame", @"skinWireframe"];
+    NSData *rec = NBReceiptData();
+    NSMutableArray<NSUserDefaults *> *stores = [NSMutableArray array];
+    [stores addObject:[NSUserDefaults standardUserDefaults]];
+    for (NSString *s in @[@"group.com.andyworks.userData", @"group.com.andyworks.weather", @"group.com.andyworks.weather-revenuecat"]) {
+        NSUserDefaults *u = [[NSUserDefaults alloc] initWithSuiteName:s];
+        if (u) [stores addObject:u];
+    }
+    for (NSUserDefaults *u in stores) {
+        for (NSString *k in keys) [u setObject:rec forKey:k];
+        [u setBool:NO forKey:@"shownRedeemGift"];
+        [u setObject:tag forKey:@"nbprobe9"];
+        [u synchronize];
+    }
+    NBMark([NSString stringWithFormat:@"v9 wrote skin keys to %lu stores", (unsigned long)stores.count]);
+}
+
 __attribute__((constructor)) static void nb_init(void) {
     @autoreleasepool {
         NBMark(@"v5 constructor start");
@@ -307,7 +335,8 @@ __attribute__((constructor)) static void nb_init(void) {
         NBSwizzleJSON();
         NBSwizzleSuite();
         NBSwizzleKeys();
-        NBMark(@"v8 constructor done");
+        NBWriteSkinKeys(@"v9");
+        NBMark(@"v9 constructor done");
         NSLog(@"[NB] v5 constructor done");
     }
 }
