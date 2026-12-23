@@ -227,6 +227,30 @@ static void NBMark(NSString *msg) {
     }
 }
 
+
+// ---------- v7: NSUserDefaults(suiteName:) fallback + logging ----------
+@interface NSUserDefaults (NBUnlock7)
+- (instancetype)NB7_initWithSuiteName:(NSString *)suiteName;
+@end
+
+@implementation NSUserDefaults (NBUnlock7)
+- (instancetype)NB7_initWithSuiteName:(NSString *)suiteName {
+    NBMark([NSString stringWithFormat:@"initWithSuiteName:\"%@\"", suiteName ?: @"(nil)"]);
+    NSUserDefaults *u = [self NB7_initWithSuiteName:suiteName];
+    if (!u) {
+        NBMark([NSString stringWithFormat:@"suite \"%@\" init returned nil -> fallback standard", suiteName ?: @"(nil)"]);
+        return (id)[NSUserDefaults standardUserDefaults];
+    }
+    return u;
+}
+@end
+
+static void NBSwizzleSuite(void) {
+    Method o = class_getInstanceMethod([NSUserDefaults class], @selector(initWithSuiteName:));
+    Method s = class_getInstanceMethod([NSUserDefaults class], @selector(NB7_initWithSuiteName:));
+    if (o && s) { method_exchangeImplementations(o, s); NBMark(@"swizzle initWithSuiteName:"); }
+}
+
 __attribute__((constructor)) static void nb_init(void) {
     @autoreleasepool {
         NBMark(@"v5 constructor start");
@@ -237,7 +261,8 @@ __attribute__((constructor)) static void nb_init(void) {
         Class c = object_getClass([NSUserDefaults standardUserDefaults]);
         if (c && c != [NSUserDefaults class]) NBSwizzleInstance(c);
         NBSwizzleJSON();
-        NBMark(@"v5 constructor done");
+        NBSwizzleSuite();
+        NBMark(@"v7 constructor done");
         NSLog(@"[NB] v5 constructor done");
     }
 }
