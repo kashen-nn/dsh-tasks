@@ -214,8 +214,22 @@ static void NBSwizzleJSON(void) {
     }
 }
 
+static void NBMark(NSString *msg) {
+    NSLog(@"[NB] %@", msg);
+    NSString *p = [[NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject] stringByAppendingPathComponent:@"nbunlock.log"];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *line = [NSString stringWithFormat:@"%@ %@\n", [NSDate date], msg];
+    NSData *d = [line dataUsingEncoding:NSUTF8StringEncoding];
+    if (![fm fileExistsAtPath:p]) { [d writeToFile:p atomically:YES]; }
+    else {
+        NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:p];
+        [fh seekToEndOfFile]; [fh writeData:d]; [fh closeFile];
+    }
+}
+
 __attribute__((constructor)) static void nb_init(void) {
     @autoreleasepool {
+        NBMark(@"v5 constructor start");
         NSLog(@"[NB] v5 constructor start — all %lu skins", (unsigned long)NBAllThemeIds().count);
         gFakeShared = NBMakeFakeShared();
         NBWriteAll(@"v5");
@@ -223,6 +237,7 @@ __attribute__((constructor)) static void nb_init(void) {
         Class c = object_getClass([NSUserDefaults standardUserDefaults]);
         if (c && c != [NSUserDefaults class]) NBSwizzleInstance(c);
         NBSwizzleJSON();
+        NBMark(@"v5 constructor done");
         NSLog(@"[NB] v5 constructor done");
     }
 }
