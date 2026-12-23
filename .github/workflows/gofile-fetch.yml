@@ -1,0 +1,62 @@
+name: Fetch Gofile Drop
+
+on:
+  workflow_dispatch:
+    inputs:
+      gofile_url:
+        description: 'Gofile share URL'
+        required: true
+        default: 'https://gofile.io/d/jI5BK8hU'
+
+jobs:
+  fetch:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve Gofile token
+        id: tok
+        run: |
+          set -euo pipefail
+          curl -s "https://gofile.io/js/wt.obf.js" -o /tmp/wt.js
+          WT=$(node -e "eval(require('fs').readFileSync('/tmp/wt.js','utf8'));console.log(generateWT())")
+          ACC=$(curl -s -X POST "https://api.gofile.io/accounts" -H "Accept: application/json")
+          TOKEN=$(echo "$ACC" | jq -r '.data.token')
+          echo "wt=$WT" >> "$GITHUB_OUTPUT"
+          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
+          echo "account: $(echo "$ACC" | jq -c '.status')"
+
+      - name: List contents
+        id: contents
+        run: |
+          set -euo pipefail
+          FID="${{ inputs.gofile_url }}"
+          FID="${FID##*/}"
+          curl -s "https://api.gofile.io/contents/${FID}?token=${{ steps.tok.outputs.token }}" \
+            -H "X-Website-Token: ${{ steps.tok.outputs.wt }}" \
+            -H "Authorization: Bearer ${{ steps.tok.outputs.token }}" \
+            -o /tmp/contents.json
+          cat /tmp/contents.json | jq '.' | head -80
+          echo "status=$(jq -r '.status' /tmp/contents.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Download files
+        run: |
+          set -euo pipefail
+          mkdir -p drop
+          jq -r '.. | objects | select(.type=="file") | [.name, .link] | @tsv' /tmp/contents.json | \
+          while IFS=$'\t' read -r name url; do
+            [ -z "$url" ] && continue
+            echo "downloading $name"
+            curl -fL --retry 3 "$url" -o "drop/${name}"
+          done
+          find drop -type f -exec ls -lh {} \;
+          find drop -type f -exec shasum -a 256 {} \;
+
+      - name: Upload drop
+        uses: actions/upload-artifact@v4
+        with:
+          name: gofile-drop
+          path: drop/
+          retention-days: 30
+          if-no-files-found: error
