@@ -1,0 +1,90 @@
+name: Upload Injected IPA
+
+on:
+  workflow_dispatch:
+
+jobs:
+  upload:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Reassemble IPA from parts
+        run: |
+          set -euo pipefail
+          cat nbweather-tweak/input/nbweather.ipa.part* > /tmp/nbweather.ipa
+          shasum -a 256 /tmp/nbweather.ipa
+          file /tmp/nbweather.ipa
+
+      - name: Compile v5 dylib
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          clang -dynamiclib -arch arm64 \
+            -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
+            -miphoneos-version-min=13.0 \
+            -fobjc-arc -framework Foundation \
+            -o out/libNBUnlock.dylib nbweather-tweak/Tweak/Tweak.m
+          codesign -f -s - out/libNBUnlock.dylib
+
+      - name: Inject dylib into IPA
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import zipfile, struct, shutil
+          from pathlib import Path
+          src=Path('/tmp/nbweather.ipa'); dst=Path('out/weather-injected.ipa')
+          work=Path('work'); work.mkdir()
+          with zipfile.ZipFile(src) as z:
+              for n in z.namelist():
+                  if n.startswith('Payload/'): z.extract(n,work)
+          app=next(p for p in (work/'Payload').rglob('*.app') if p.is_dir())
+          binp=app/'simple-weather'
+          b=bytearray(binp.read_bytes())
+          ncmds,sz=struct.unpack_from('<II',b,16); end=32+sz
+          name=b'@loader_path/Frameworks/libNBUnlock.dylib\0'
+          csize=(24+len(name)+7)&~7
+          cmd=struct.pack('<IIIIII',0x80000018,csize,24,0,0,0)+name+b'\0'*(csize-24-len(name))
+          assert end+csize<=0x4000
+          b[end:end+csize]=cmd
+          struct.pack_into('<II',b,16,ncmds+1,sz+csize)
+          binp.write_bytes(b)
+          (app/'Frameworks').mkdir(exist_ok=True)
+          shutil.copy2('out/libNBUnlock.dylib', app/'Frameworks/libNBUnlock.dylib')
+          codesign -f -s - str(binp)
+          codesign -f -s - str(app/'Frameworks/libNBUnlock.dylib')
+          with zipfile.ZipFile(dst,'w',zipfile.ZIP_DEFLATED,compresslevel=6) as z:
+              for p in sorted((work/'Payload').rglob('*')):
+                  if p.is_file(): z.write(p,p.relative_to(work))
+          print('injected ->',dst,dst.stat().st_size)
+          PY
+
+      - name: Upload to Gofile
+        id: up
+        run: |
+          set -euo pipefail
+          curl -sL "https://gofile.io/js/wt.obf.js" -o /tmp/wt.js
+          WT=$(node -e "eval(require('fs').readFileSync('/tmp/wt.js','utf8'));console.log(generateWT())")
+          ACC=$(curl -s -X POST "https://api.gofile.io/accounts" -H "Accept: application/json")
+          echo "acc=$ACC"
+          TOKEN=$(echo "$ACC" | jq -r '.data.token')
+          FOLDER=$(echo "$ACC" | jq -r '.data.rootFolder')
+          RES=$(curl -s -X POST "https://api.gofile.io/contents" \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "X-Website-Token: $WT" \
+            -F "folderId=$FOLDER" \
+            -F "file=@out/weather-injected.ipa")
+          echo "res=$RES"
+          LINK=$(echo "$RES" | jq -r '.data.link // ("https://gofile.io/d/" + "'"$FOLDER"'")')
+          echo "GOFILE=$LINK" >> "$GITHUB_OUTPUT"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: weather-injected-v5
+          path: out/weather-injected.ipa
+          retention-days: 30
+
+      - name: Show link
+        run: echo "GOFILE_LINK=${{ steps.up.outputs.GOFILE }}"
