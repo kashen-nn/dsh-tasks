@@ -251,6 +251,50 @@ static void NBSwizzleSuite(void) {
     if (o && s) { method_exchangeImplementations(o, s); NBMark(@"swizzle initWithSuiteName:"); }
 }
 
+
+// ---------- v8: NSUserDefaults key logging ----------
+@interface NSUserDefaults (NBUnlock8)
+- (id)NB8_objectForKey:(NSString *)k;
+- (void)NB8_setObject:(id)v forKey:(NSString *)k;
+- (void)NB8_setBool:(BOOL)v forKey:(NSString *)k;
+@end
+
+static void NBLogKey(NSString *k, const char *op) {
+    if (k.length && ([k containsString:@"skin"] || [k containsString:@"Skin"] ||
+                     [k containsString:@"state"] || [k containsString:@"State"] ||
+                     [k containsString:@"shared"] || [k containsString:@"Shared"] ||
+                     [k containsString:@"member"] || [k containsString:@"Member"] ||
+                     [k containsString:@"redeem"] || [k containsString:@"Redeem"])) {
+        NBMark([NSString stringWithFormat:@"UD %s key=\"%@\"", op, k]);
+    }
+}
+
+@implementation NSUserDefaults (NBUnlock8)
+- (id)NB8_objectForKey:(NSString *)k {
+    NBLogKey(k, "objectForKey");
+    return [self NB8_objectForKey:k];
+}
+- (void)NB8_setObject:(id)v forKey:(NSString *)k {
+    NBLogKey(k, "setObject");
+    [self NB8_setObject:v forKey:k];
+}
+- (void)NB8_setBool:(BOOL)v forKey:(NSString *)k {
+    NBLogKey(k, "setBool");
+    [self NB8_setBool:v forKey:k];
+}
+@end
+
+static void NBSwizzleKeys(void) {
+    Class c = [NSUserDefaults class];
+    method_exchangeImplementations(class_getInstanceMethod(c, @selector(objectForKey:)),
+                                   class_getInstanceMethod(c, @selector(NB8_objectForKey:)));
+    method_exchangeImplementations(class_getInstanceMethod(c, @selector(setObject:forKey:)),
+                                   class_getInstanceMethod(c, @selector(NB8_setObject:forKey:)));
+    method_exchangeImplementations(class_getInstanceMethod(c, @selector(setBool:forKey:)),
+                                   class_getInstanceMethod(c, @selector(NB8_setBool:forKey:)));
+    NBMark(@"swizzle UD key logging");
+}
+
 __attribute__((constructor)) static void nb_init(void) {
     @autoreleasepool {
         NBMark(@"v5 constructor start");
@@ -262,7 +306,8 @@ __attribute__((constructor)) static void nb_init(void) {
         if (c && c != [NSUserDefaults class]) NBSwizzleInstance(c);
         NBSwizzleJSON();
         NBSwizzleSuite();
-        NBMark(@"v7 constructor done");
+        NBSwizzleKeys();
+        NBMark(@"v8 constructor done");
         NSLog(@"[NB] v5 constructor done");
     }
 }
