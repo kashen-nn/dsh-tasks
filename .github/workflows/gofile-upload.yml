@@ -1,0 +1,49 @@
+name: Upload v5 Dylib to Gofile
+
+on:
+  workflow_dispatch:
+
+jobs:
+  upload:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile v5 dylib (arm64)
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          clang -dynamiclib -arch arm64 \
+            -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
+            -miphoneos-version-min=13.0 \
+            -fobjc-arc -framework Foundation \
+            -o out/libNBUnlock-v5.dylib \
+            nbweather-tweak/Tweak/Tweak.m
+          codesign -f -s - out/libNBUnlock-v5.dylib
+          shasum -a 256 out/libNBUnlock-v5.dylib
+
+      - name: Upload to Gofile
+        id: up
+        run: |
+          set -euo pipefail
+          curl -s "https://gofile.io/js/wt.obf.js" -o /tmp/wt.js
+          WT=$(node -e "eval(require('fs').readFileSync('/tmp/wt.js','utf8'));console.log(generateWT())")
+          ACC=$(curl -s -X POST "https://api.gofile.io/accounts" -H "Accept: application/json" -H "X-Website-Token: $WT")
+          echo "account: $ACC"
+          TOKEN=$(echo "$ACC" | jq -r '.data.token')
+          FOLDER=$(echo "$ACC" | jq -r '.data.rootFolder')
+          UP=$(curl -s -X POST "https://api.gofile.io/contents" \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "X-Website-Token: $WT" \
+            -F "folderId=$FOLDER" \
+            -F "file=@out/libNBUnlock-v5.dylib")
+          echo "upload: $UP"
+          FILEID=$(echo "$UP" | jq -r '.data.fileId // (.data | to_entries[0].value.fileId)')
+          echo "link=https://gofile.io/d/$FOLDER" >> "$GITHUB_OUTPUT"
+          echo "fileId=$FILEID" >> "$GITHUB_OUTPUT"
+
+      - name: Show link
+        run: |
+          echo "GOFILE_LINK=${{ steps.up.outputs.link }}"
+          echo "FILE_ID=${{ steps.up.outputs.fileId }}"
