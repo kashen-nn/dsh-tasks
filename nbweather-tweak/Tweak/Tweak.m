@@ -1,31 +1,56 @@
-// Not Boring Weather 3.54 — skin unlock dylib v4
+// Not Boring Weather 3.54 — skin unlock dylib v5 (ALL 15 skins)
 //
-// v3 诊断结论: 设备 plist 里没有 nbprobe -> dylib 未加载 (LiveContainer 以 dlopen 方式
-// 加载 app, LC_LOAD_DYLIB 的 @executable_path 指向 LiveContainer 自身 -> 找不到).
-// v4: 注入路径改用 @loader_path (始终= app 二进制所在目录).
-// 同时把 fake sharedAppData 写到所有可能的 UserDefaults 落点 + swizzle 兜底.
-//
-// 数据事实:
-//   SharedAppState 读取: NSUserDefaults(suiteName: USER_GROUP_NAME=group.com.andyworks.userData)
-//     key "sharedAppData" (Swift 小字符串 0x7041646572616873)
-//     若 suite 不可用 -> fallback 到 standardUserDefaults()  (0x1005a2dc4)
-//   CodingKeys: shownRedeemGift, authToken, skinAndy, skinOpal, skinPresstube, skinChroma
+// 继承 v4 的验证事实:
+//   SharedAppState 读取 NSUserDefaults(suiteName: group.com.andyworks.userData)
+//     key "sharedAppData"; CodingKeys: shownRedeemGift, authToken, skinAndy,
+//     skinOpal, skinPresstube, skinChroma (+ 扩展全皮肤 key)
 //   SkinReceipt = { productIdentifier: String, purchaseDate: Date }
-//   JSONDecoder 默认 date 策略 = deferredToDate (自 2001-01-01 秒)
+//   JSONDecoder date 策略 = deferredToDate (自 2001-01-01 秒)
+//   PersistentState: "simple-weather-appstate" 里 hasRedeemedAndy / hasRedeemedMonster
+//   LiveContainer 用 dlopen 加载 -> 注入路径用 @loader_path, 不依赖 LC_LOAD_DYLIB 路径
+//
+// v5 新增:
+//   1) 全 15 个皮肤 key 写入 sharedAppData + 双 suite + standardUserDefaults
+//   2) NSJSONSerialization swizzle: 任何含 "sku":"SKNx..." 的 Theme JSON 解码时
+//      把 "edition" 强制改为 "common" -> 覆盖 rare/legendary/artist/secret 全部皮肤
+//   3) NSUserDefaults boolForKey:/objectForKey: 兜底: hasMembership / canWearSkins /
+//      hasSubscription / hasRedeemed* 返回 YES
 
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 
 static NSData *gFakeShared = nil;
 
+static NSArray<NSString *> *NBAllSkinKeys(void) {
+    return @[
+        @"skinAndy", @"skinCedar", @"skinChroma", @"skinKarat", @"skinMonster",
+        @"skinOpal", @"skinPresstube", @"skinBricks", @"skinDepth", @"skinGraphite",
+        @"skinGuava", @"skinNormal", @"skinPersimmon", @"skinSesame", @"skinWireframe"
+    ];
+}
+
+static NSArray<NSString *> *NBAllThemeIds(void) {
+    return @[
+        @"andy", @"bricks", @"cedar", @"chroma", @"depth", @"graphite", @"guava",
+        @"karat", @"monster", @"normal", @"opal", @"persimmon", @"presstube",
+        @"sesame", @"wireframe"
+    ];
+}
+
+static NSArray<NSString *> *NBBoolKeys(void) {
+    return @[
+        @"hasMembership", @"canWearSkins", @"hasSubscription", @"isSubscriber",
+        @"hasRedeemedAndy", @"hasRedeemedMonster", @"hasSuperBoring", @"shownRedeemGift"
+    ];
+}
+
 static NSData *NBMakeFakeShared(void) {
     NSNumber *ts = @915345600.0;   // ~2030-01-01, seconds since 2001-01-01
     NSString *prod = @"com.andyworks.weather.super.premium";
-    NSArray *skins = @[@"skinAndy", @"skinOpal", @"skinPresstube", @"skinChroma"];
     NSMutableDictionary *m = [NSMutableDictionary dictionary];
     m[@"shownRedeemGift"] = @NO;
     m[@"authToken"] = [NSNull null];
-    for (NSString *k in skins) {
+    for (NSString *k in NBAllSkinKeys()) {
         m[k] = @{ @"productIdentifier": prod, @"purchaseDate": ts };
     }
     NSError *e = nil;
@@ -34,56 +59,65 @@ static NSData *NBMakeFakeShared(void) {
     return d;
 }
 
+static void NBPatchPersistentState(NSUserDefaults *w) {
+    NSData *raw = [w dataForKey:@"simple-weather-appstate"];
+    if (!raw) return;
+    id obj = [NSJSONSerialization JSONObjectWithData:raw
+                                            options:NSJSONReadingMutableContainers
+                                              error:nil];
+    if (![obj isKindOfClass:[NSMutableDictionary class]]) return;
+    NSMutableDictionary *mm = (NSMutableDictionary *)obj;
+    mm[@"hasRedeemedAndy"] = @YES;
+    mm[@"hasRedeemedMonster"] = @YES;
+    mm[@"hasMembership"] = @YES;
+    mm[@"canWearSkins"] = @YES;
+    mm[@"hasSubscription"] = @YES;
+    mm[@"currentThemeId"] = mm[@"currentThemeId"] ?: @"monster";
+    NSData *nd = [NSJSONSerialization dataWithJSONObject:mm options:0 error:nil];
+    if (nd) {
+        [w setObject:nd forKey:@"simple-weather-appstate"];
+        [w synchronize];
+        NSLog(@"[NB] patched PersistentState hasRedeemed* / membership");
+    }
+}
+
 static void NBWriteAll(NSString *tag) {
     NSData *fake = gFakeShared;
     if (!fake) return;
     NSArray *suites = @[@"group.com.andyworks.userData",
-                        @"group.com.andyworks.weather"];
+                        @"group.com.andyworks.weather",
+                        @"group.com.andyworks.weather-revenuecat"];
     for (NSString *s in suites) {
         NSUserDefaults *u = [[NSUserDefaults alloc] initWithSuiteName:s];
         if (!u) { NSLog(@"[NB] suite %@ nil", s); continue; }
         [u setObject:fake forKey:@"sharedAppData"];
         [u setObject:tag forKey:@"nbprobe"];
+        for (NSString *k in NBBoolKeys()) [u setBool:YES forKey:k];
         [u synchronize];
         NSLog(@"[NB] wrote sharedAppData -> %@", s);
     }
-    // standard defaults 兜底 (0x1005a2dc4 fallback 路径)
     NSUserDefaults *sd = [NSUserDefaults standardUserDefaults];
     [sd setObject:fake forKey:@"sharedAppData"];
     [sd setObject:tag forKey:@"nbprobe"];
+    for (NSString *k in NBBoolKeys()) [sd setBool:YES forKey:k];
     [sd synchronize];
     NSLog(@"[NB] wrote sharedAppData -> standardUserDefaults");
-
-    // PersistentState: hasRedeemedAndy / hasRedeemedMonster
-    NSUserDefaults *w = [[NSUserDefaults alloc] initWithSuiteName:@"group.com.andyworks.weather"];
-    NSData *raw = [w dataForKey:@"simple-weather-appstate"];
-    if (raw) {
-        id obj = [NSJSONSerialization JSONObjectWithData:raw
-                                                options:NSJSONReadingMutableContainers
-                                                  error:nil];
-        if ([obj isKindOfClass:[NSMutableDictionary class]]) {
-            NSMutableDictionary *mm = (NSMutableDictionary *)obj;
-            mm[@"hasRedeemedAndy"] = @YES;
-            mm[@"hasRedeemedMonster"] = @YES;
-            NSData *nd = [NSJSONSerialization dataWithJSONObject:mm options:0 error:nil];
-            if (nd) {
-                [w setObject:nd forKey:@"simple-weather-appstate"];
-                [w synchronize];
-                NSLog(@"[NB] patched PersistentState hasRedeemed*");
-            }
-        }
-    }
+    NBPatchPersistentState([[NSUserDefaults alloc] initWithSuiteName:@"group.com.andyworks.weather"]);
+    NBPatchPersistentState(sd);
 }
 
-@interface NSUserDefaults (NBUnlock4)
-- (id)NB4_dataForKey:(NSString *)key;
-- (void)NB4_setObject:(id)value forKey:(NSString *)key;
+// ---------- NSUserDefaults swizzle ----------
+@interface NSUserDefaults (NBUnlock5)
+- (id)NB5_dataForKey:(NSString *)key;
+- (id)NB5_objectForKey:(NSString *)key;
+- (BOOL)NB5_boolForKey:(NSString *)key;
+- (void)NB5_setObject:(id)value forKey:(NSString *)key;
 @end
 
-@implementation NSUserDefaults (NBUnlock4)
+@implementation NSUserDefaults (NBUnlock5)
 
-- (id)NB4_dataForKey:(NSString *)key {
-    id real = [self NB4_dataForKey:key];
+- (id)NB5_dataForKey:(NSString *)key {
+    id real = [self NB5_dataForKey:key];
     if (key && [key isEqualToString:@"sharedAppData"] && gFakeShared) {
         NSLog(@"[NB] swizzle dataForKey sharedAppData -> fake");
         return gFakeShared;
@@ -91,34 +125,104 @@ static void NBWriteAll(NSString *tag) {
     return real;
 }
 
-- (void)NB4_setObject:(id)value forKey:(NSString *)key {
+- (id)NB5_objectForKey:(NSString *)key {
+    if (key && [NBBoolKeys() containsObject:key]) return @YES;
+    return [self NB5_objectForKey:key];
+}
+
+- (BOOL)NB5_boolForKey:(NSString *)key {
+    if (key && [NBBoolKeys() containsObject:key]) return YES;
+    return [self NB5_boolForKey:key];
+}
+
+- (void)NB5_setObject:(id)value forKey:(NSString *)key {
     if (key && [key isEqualToString:@"sharedAppData"] && gFakeShared) {
         NSLog(@"[NB] swizzle setObject sharedAppData blocked");
         return;
     }
-    [self NB4_setObject:value forKey:key];
+    [self NB5_setObject:value forKey:key];
 }
 
 @end
 
-static void NBSwizzle(Class cls) {
+// ---------- NSJSONSerialization swizzle: Theme edition -> common ----------
+@interface NSJSONSerialization (NBUnlock5)
++ (id)NB5_JSONObjectWithData:(NSData *)data options:(NSJSONReadingOptions)opt error:(NSError **)error;
+@end
+
+static id NBForceCommonEdition(id obj) {
+    if ([obj isKindOfClass:[NSMutableArray class]]) {
+        NSMutableArray *arr = (NSMutableArray *)obj;
+        for (NSUInteger i = 0; i < arr.count; i++) arr[i] = NBForceCommonEdition(arr[i]);
+        return arr;
+    }
+    if ([obj isKindOfClass:[NSMutableDictionary class]]) {
+        NSMutableDictionary *d = (NSMutableDictionary *)obj;
+        NSString *sku = d[@"sku"];
+        if ([sku isKindOfClass:[NSString class]] && [sku hasPrefix:@"SKNx"]) {
+            if (![d[@"edition"] isEqualToString:@"common"]) {
+                NSLog(@"[NB] theme %@ edition %@ -> common", sku, d[@"edition"]);
+            }
+            d[@"edition"] = @"common";
+        }
+        for (NSString *k in [d allKeys]) {
+            id sub = d[k];
+            if ([sub isKindOfClass:[NSMutableDictionary class]] ||
+                [sub isKindOfClass:[NSMutableArray class]]) {
+                d[k] = NBForceCommonEdition(sub);
+            }
+        }
+        return d;
+    }
+    return obj;
+}
+
+@implementation NSJSONSerialization (NBUnlock5)
++ (id)NB5_JSONObjectWithData:(NSData *)data options:(NSJSONReadingOptions)opt error:(NSError **)error {
+    NSJSONReadingOptions useOpt = opt | NSJSONReadingMutableContainers;
+    id obj = [self NB5_JSONObjectWithData:data options:useOpt error:error];
+    if (obj && data.length < 65536) {
+        return NBForceCommonEdition(obj);
+    }
+    return obj;
+}
+@end
+
+static void NBSwizzleInstance(Class cls) {
     if (!cls) return;
     Method o1 = class_getInstanceMethod(cls, @selector(dataForKey:));
-    Method s1 = class_getInstanceMethod(cls, @selector(NB4_dataForKey:));
+    Method s1 = class_getInstanceMethod(cls, @selector(NB5_dataForKey:));
     if (o1 && s1) method_exchangeImplementations(o1, s1);
     Method o2 = class_getInstanceMethod(cls, @selector(setObject:forKey:));
-    Method s2 = class_getInstanceMethod(cls, @selector(NB4_setObject:forKey:));
+    Method s2 = class_getInstanceMethod(cls, @selector(NB5_setObject:forKey:));
     if (o2 && s2) method_exchangeImplementations(o2, s2);
+    Method o3 = class_getInstanceMethod(cls, @selector(objectForKey:));
+    Method s3 = class_getInstanceMethod(cls, @selector(NB5_objectForKey:));
+    if (o3 && s3) method_exchangeImplementations(o3, s3);
+    Method o4 = class_getInstanceMethod(cls, @selector(boolForKey:));
+    Method s4 = class_getInstanceMethod(cls, @selector(NB5_boolForKey:));
+    if (o4 && s4) method_exchangeImplementations(o4, s4);
+}
+
+static void NBSwizzleJSON(void) {
+    Class cls = [NSJSONSerialization class];
+    Method o = class_getClassMethod(cls, @selector(JSONObjectWithData:options:error:));
+    Method s = class_getClassMethod(cls, @selector(NB5_JSONObjectWithData:options:error:));
+    if (o && s) {
+        method_exchangeImplementations(o, s);
+        NSLog(@"[NB] swizzle NSJSONSerialization +JSONObjectWithData:options:error:");
+    }
 }
 
 __attribute__((constructor)) static void nb_init(void) {
     @autoreleasepool {
-        NSLog(@"[NB] v4 constructor start");
+        NSLog(@"[NB] v5 constructor start — all %lu skins", (unsigned long)NBAllThemeIds().count);
         gFakeShared = NBMakeFakeShared();
-        NBWriteAll(@"v4");
-        NBSwizzle([NSUserDefaults class]);
+        NBWriteAll(@"v5");
+        NBSwizzleInstance([NSUserDefaults class]);
         Class c = object_getClass([NSUserDefaults standardUserDefaults]);
-        if (c && c != [NSUserDefaults class]) NBSwizzle(c);
-        NSLog(@"[NB] v4 constructor done");
+        if (c && c != [NSUserDefaults class]) NBSwizzleInstance(c);
+        NBSwizzleJSON();
+        NSLog(@"[NB] v5 constructor done");
     }
 }

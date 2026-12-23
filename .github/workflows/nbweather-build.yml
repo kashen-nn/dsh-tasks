@@ -2,6 +2,11 @@ name: Build NBWeather Unlock Dylib (arm64)
 
 on:
   workflow_dispatch:
+    inputs:
+      tweak_tag:
+        description: 'Tweak 版本标签'
+        required: false
+        default: 'v5-all-skins'
 
 jobs:
   build:
@@ -35,7 +40,7 @@ jobs:
       - name: Upload dylib
         uses: actions/upload-artifact@v4
         with:
-          name: nbweather-unlock-dylib
+          name: nbweather-unlock-dylib-${{ inputs.tweak_tag }}
           path: nbweather-tweak/build/libNBUnlock.dylib
           retention-days: 30
           if-no-files-found: error
