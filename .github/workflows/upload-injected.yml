@@ -32,7 +32,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 - <<'PY'
-          import zipfile, struct, shutil
+          import zipfile, struct, shutil, subprocess
           from pathlib import Path
           src=Path('/tmp/nbweather.ipa'); dst=Path('out/weather-injected.ipa')
           work=Path('work'); work.mkdir()
@@ -52,8 +52,8 @@ jobs:
           binp.write_bytes(b)
           (app/'Frameworks').mkdir(exist_ok=True)
           shutil.copy2('out/libNBUnlock.dylib', app/'Frameworks/libNBUnlock.dylib')
-          codesign -f -s - str(binp)
-          codesign -f -s - str(app/'Frameworks/libNBUnlock.dylib')
+          subprocess.run(["codesign","-f","-s","-",str(binp)],check=True)
+          subprocess.run(["codesign","-f","-s","-",str(app/"Frameworks/libNBUnlock.dylib")],check=True)
           with zipfile.ZipFile(dst,'w',zipfile.ZIP_DEFLATED,compresslevel=6) as z:
               for p in sorted((work/'Payload').rglob('*')):
                   if p.is_file(): z.write(p,p.relative_to(work))
